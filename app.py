@@ -40,7 +40,7 @@ def get_dias(id)
     return pd.read_sql(fSELECT  FROM dias WHERE sim_id={id}, conn)
 
 # UI
-st.title(📊 CLEAN ROOM – EXECUTIVE SIMULATOR)
+st.title("CLEAN ROOM – SIMULATOR")
 st.caption(Todos os dados em unidades (peças))
 
 sims = get_sims()
