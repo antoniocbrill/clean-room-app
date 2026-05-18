@@ -1,179 +1,121 @@
 import streamlit as st
 import pandas as pd
-import sqlite3
 import plotly.graph_objects as go
 
 st.set_page_config(layout="wide")
 
+ARQ = "Dados Sala LImpa.csv"
+
 MESES = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
-TIPOS = ["Sales Actual", "Clean Room Previous", "Clean Room Revised"]
-
-conn = sqlite3.connect("db.db", check_same_thread=False)
-c = conn.cursor()
 
 # =========================
-# TABELAS
+# IMPORTAR CSV
 # =========================
-c.execute("CREATE TABLE IF NOT EXISTS simulacoes (id INTEGER PRIMARY KEY, nome TEXT)")
-c.execute("CREATE TABLE IF NOT EXISTS valores (sim_id INTEGER, tipo TEXT, mes TEXT, valor REAL)")
-c.execute("CREATE TABLE IF NOT EXISTS dias (sim_id INTEGER, mes TEXT, valor REAL)")
-conn.commit()
+@st.cache_data
+def carregar_dados():
 
-# =========================
-# GARANTIR BASE COMPLETA
-# =========================
-def garantir_base(sim_id):
+    df = pd.read_csv(ARQ, sep=";", header=None)
 
-    dias_exist = pd.read_sql("SELECT * FROM dias WHERE sim_id=?", conn, params=(sim_id,))
-    valores_exist = pd.read_sql("SELECT * FROM valores WHERE sim_id=?", conn, params=(sim_id,))
+    # DIAS ÚTEIS (linha 3 no arquivo)
+    dias_raw = df.iloc[3,1:13].tolist()
+    dias = [float(str(x).replace(",", ".")) for x in dias_raw]
 
-    for m in MESES:
-        if dias_exist[dias_exist["mes"]==m].empty:
-            c.execute("INSERT INTO dias VALUES (?,?,?)",(sim_id,m,20.0))
+    # SALES
+    sales = df[df[1] == "SALES ACTUAL"].iloc[0,2:14].tolist()
+    sales = [limpar(x) for x in sales]
 
-        for t in TIPOS:
-            if valores_exist[(valores_exist["mes"]==m)&(valores_exist["tipo"]==t)].empty:
-                c.execute("INSERT INTO valores VALUES (?,?,?,?)",(sim_id,t,m,0.0))
+    # PREVIOUS
+    prev = df[df[1] == "CLEAN ROOM - PREVIOUS"].iloc[0,2:14].tolist()
+    prev = [limpar(x) for x in prev]
 
-    conn.commit()
+    # REVISED
+    rev = df[df[1] == "CLEAN ROOM - REVISED"].iloc[0,2:14].tolist()
+    rev = [limpar(x) for x in rev]
 
-# =========================
-# INIT
-# =========================
-if pd.read_sql("SELECT * FROM simulacoes", conn).empty:
-    c.execute("INSERT INTO simulacoes (nome) VALUES ('Base')")
-    sim_id = c.lastrowid
-    garantir_base(sim_id)
+    return dias, sales, prev, rev
 
-# =========================
-# FUNÇÕES
-# =========================
-def get_sims():
-    return pd.read_sql("SELECT * FROM simulacoes", conn)
+def limpar(x):
+    if pd.isna(x):
+        return 0.0
+    return float(str(x).strip().replace(",", "."))
 
-def get_valores(id):
-    return pd.read_sql("SELECT * FROM valores WHERE sim_id=?", conn, params=(id,))
-
-def get_dias(id):
-    return pd.read_sql("SELECT * FROM dias WHERE sim_id=?", conn, params=(id,))
+dias, sales, prev, rev = carregar_dados()
 
 # =========================
-# UI
+# HEADER
 # =========================
 st.title("CLEAN ROOM - EXECUTIVE SIMULATOR")
 st.caption("Todos os dados referem-se a unidades (pecas)")
 
-sims = get_sims()
-nomes = sims["nome"].tolist()
-
-col1,col2 = st.columns([3,1])
-
-with col1:
-    sim_sel = st.selectbox("Simulação", nomes)
-
-with col2:
-    if st.button("+ Nova") and len(nomes) < 12:
-        base_id = sims[sims["nome"]==sim_sel]["id"].values[0]
-        c.execute("INSERT INTO simulacoes (nome) VALUES ('Nova')")
-        new_id = c.lastrowid
-        garantir_base(new_id)
-        conn.commit()
-        st.success("Nova simulação criada")
-
-sim_id = sims[sims["nome"]==sim_sel]["id"].values[0]
-garantir_base(sim_id)
-
-dados = get_valores(sim_id)
-dias = get_dias(sim_id)
-
-updated = False
-
 # =========================
-# DIAS
+# DIAS ÚTEIS
 # =========================
 st.markdown("### Dias úteis")
 
 cols = st.columns(12)
-
-for i,m in enumerate(MESES):
-
-    linha = dias[dias["mes"]==m]
-
-    val = float(linha["valor"].values[0]) if not linha.empty else 20.0
-
-    novo = cols[i].number_input(m, value=val, step=0.1, key=f"d_{m}")
-
-    if novo != val:
-        c.execute("UPDATE dias SET valor=? WHERE sim_id=? AND mes=?", (novo,sim_id,m))
-        updated = True
+for i in range(12):
+    dias[i] = cols[i].number_input(
+        MESES[i],
+        value=float(dias[i]),
+        step=0.1
+    )
 
 # =========================
 # VOLUMES
 # =========================
+def linha_input(nome, valores):
+    st.markdown(f"**{nome}**")
+    cols = st.columns(12)
+    for i in range(12):
+        valores[i] = cols[i].number_input(
+            MESES[i],
+            value=float(valores[i]),
+            step=100.0,
+            format="%.0f"
+        )
+    return valores
+
 st.markdown("### Volumes")
 
-for t in TIPOS:
-    st.markdown(f"**{t}**")
-    cols = st.columns(12)
-
-    for i,m in enumerate(MESES):
-
-        linha = dados[(dados["tipo"]==t)&(dados["mes"]==m)]
-        val = float(linha["valor"].values[0]) if not linha.empty else 0.0
-
-        novo = cols[i].number_input(m, value=val, step=100.0, format="%.0f", key=f"{t}_{m}")
-
-        if novo != val:
-            c.execute("UPDATE valores SET valor=? WHERE sim_id=? AND tipo=? AND mes=?",
-                      (novo,sim_id,t,m))
-            updated = True
-
-if updated:
-    conn.commit()
+sales = linha_input("Sales Actual", sales)
+prev = linha_input("Clean Room Previous", prev)
+rev = linha_input("Clean Room Revised", rev)
 
 # =========================
 # PRODUÇÃO DIÁRIA
 # =========================
 st.markdown("### Produção diária")
 
-for t in TIPOS:
-    valores_mes = []
-    for m in MESES:
+def calc_diario(vol):
+    return [round(float(vol[i]) / dias[i], 2) if dias[i] > 0 else 0 for i in range(12)]
 
-        v = dados[(dados["tipo"]==t)&(dados["mes"]==m)]
-        d = dias[dias["mes"]==m]
-
-        v = float(v["valor"].values[0]) if not v.empty else 0
-        d = float(d["valor"].values[0]) if not d.empty else 1
-
-        valores_mes.append(round(v/d,2))
-
-    st.write(f"{t}: {valores_mes}")
+st.write("Sales:", calc_diario(sales))
+st.write("Previous:", calc_diario(prev))
+st.write("Revised:", calc_diario(rev))
 
 # =========================
 # KPI
 # =========================
 st.markdown("### Indicadores")
 
-def total(tipo):
-    df = dados[dados["tipo"]==tipo]
-    return float(df["valor"].sum())
+def soma(v):
+    return sum(v)
 
 k1,k2,k3 = st.columns(3)
 
-k1.metric("Total Sales", int(total("Sales Actual")))
-k2.metric("Total Produção", int(total("Clean Room Revised")))
-k3.metric("Gap", int(total("Clean Room Revised")-total("Sales Actual")))
+k1.metric("Total Sales", f"{int(soma(sales)):,}")
+k2.metric("Total Produção", f"{int(soma(rev)):,}")
+k3.metric("Gap", f"{int(soma(rev) - soma(sales)):,}")
 
 # =========================
-# GRAFICO
+# GRÁFICO
 # =========================
 st.markdown("### Gráfico")
 
 fig = go.Figure()
 
-for t,color in zip(TIPOS,["red","orange","green"]):
-    df = dados[dados["tipo"]==t]
-    fig.add_trace(go.Scatter(x=df["mes"], y=df["valor"], name=t, line=dict(color=color)))
+fig.add_trace(go.Scatter(x=MESES, y=sales, name="Sales", line=dict(color="red")))
+fig.add_trace(go.Scatter(x=MESES, y=prev, name="Previous", line=dict(color="orange")))
+fig.add_trace(go.Scatter(x=MESES, y=rev, name="Revised", line=dict(color="green")))
 
 st.plotly_chart(fig, use_container_width=True)
